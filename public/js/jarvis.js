@@ -739,6 +739,12 @@ export class Jarvis {
   }
 
   handle(text) {
+    if (this.utterance) {
+      this.utterance = null;
+      clearTimeout(this.speakGuard);
+      speechSynthesis.cancel();
+      this.ctx.sound.duck(false);
+    }
     return this.withDeadline(signal => this.dispatch(text, signal), 15000);
   }
 

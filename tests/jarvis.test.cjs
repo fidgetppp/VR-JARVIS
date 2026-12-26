@@ -160,3 +160,93 @@ test('other local routes and game delegation', () => {
   ctx.apps.boxing = { isOpen:true, voiceMatch: cmd => cmd === 'pause' ? 'Paused.' : null };
   assert.equal(j.localIntent('pause').actions[0].do, 'app');
 });
+
+for (const [app, phrases] of Object.entries({
+  boxing: ['start the fight','pause','resume','rematch','ring mode','real world mode','champion','easy','pro','how am i doing'],
+  repulsor: ['start','pause','resume','restart','arena room','arena forest','arena beach','what wave','status'],
+})) {
+  const src = read('js/apps/' + app + '.js');
+  const start = src.indexOf(app === 'boxing' ? '  function voiceCmd(' : '  const ARENA_WORDS');
+  const fn = src.slice(start, src.indexOf('\n  }',src.indexOf('  function voiceCmd(',start))+4);
+  for (const phrase of phrases) test(app + ': ' + phrase, async () => {
+    const { j, ctx, log, fire, speech } = rig();
+    const match = vm.runInNewContext(fn + '\nvoiceCmd', {state:'menu', score:0, wave:1, shield:100});
+    ctx.apps[app] = { isOpen:true, voiceMatch: t => match(t, false), voice: t => log.push(t) };
+    await j.handle(phrase);
+    assert.deepEqual(log, [phrase]);
+    fire(160); assert.ok(speech[0].text);
+  });
+}
+for (const action of ['arc','timer','task','pc_open','pc_key','pc_type','pc_scroll','youtube','music','music_stop','hud','close_all']) {
+  test('simulated server response: ' + action, async () => {
+    const { j, ctx, env, log, fire, speech } = rig();
+    const seen = [];
+    ctx.apps.desktop = { openUrl: url => seen.push(url) };
+    ctx.apps.music = { playMood: v => seen.push(v), stop: () => seen.push('stop') };
+    ctx.apps.widgets = { isOpen: true, close: () => seen.push('closed') };
+    j.dash.show = () => seen.push('shown');
+    j.startTask = goal => seen.push(goal);
+    j.timer = seconds => seen.push(seconds);
+    env.fetch = async (url, opts) => {
+      if (url === '/pc/input') { seen.push(JSON.parse(opts.body).type); return; }
+      assert.equal(url, '/jarvis/ask');
+      return { ok:true, json: async () => ({say:'Done', actions:[{do:action, model:'heart', seconds:45,
+        goal:'Research', url:'https://example.org/', query:'cats', on:true, mood:'pulse', key:'up', text:'hello'}]}) };
+    };
+    await j.handle('tell me something');
+    if (action === 'arc') { assert.equal(ctx.arcRequest.model,'heart'); assert.deepEqual(log,['open:arc']); }
+    else assert.deepEqual(seen,[{timer:45,task:'Research',pc_open:'https://example.org/',pc_key:'key',pc_type:'type',
+      pc_scroll:'scroll',youtube:'https://www.youtube.com/results?search_query=cats',music:'pulse',music_stop:'stop',
+      hud:'shown',close_all:'closed'}[action]]);
+    fire(160); assert.equal(speech[0].text,'Done');
+  });
+}
+for (const mode of ['normal','blocked','slow','failure']) test('Walk start screen: ' + mode, async () => {
+  const src = read('js/walk.js').replace(/\r/g, '');
+  const boot = src.slice(src.lastIndexOf('(async () => {', src.indexOf('async function prepare(id)')), src.lastIndexOf("if (params.has('debug'))"));
+  assert.ok(boot.includes('await prepare(worldId)'), 'Walk startup block missing');
+  const els = { mode:{}, go:{disabled:true}, simple:{style:{}} };
+  const timers = new Map();
+  let message = '', complete;
+  const never = new Promise(() => {});
+  const done = vm.runInNewContext(boot, {
+    navigator:{ xr:{ isSessionSupported: () => mode === 'blocked' ? never : true } },
+    els, document:{getElementById:()=>({})}, WORLDS:[], worldId:'courtyard',
+    setTimeout(fn, ms) { timers.set(ms,fn); return ms; }, clearTimeout(ms) { timers.delete(ms); },
+    status(s) { message = s; },
+    async load() {
+      if(mode === 'failure') throw Error('offline');
+      if(mode === 'slow') await new Promise(r => {complete=r;});
+    },
+    heightAt:()=>0,pos:{},EYE:1,UP:{},yaw0:0,innerWidth:900,innerHeight:600,
+    camera:{position:{set(){}},quaternion:{setFromAxisAngle(){}},updateProjectionMatrix(){}},
+    renderer:{setRenderTarget(){},render(){}}, scene:{},
+  });
+  if(mode === 'blocked') timers.get(3000)();
+  if(mode === 'slow') {
+    await new Promise(r=>setImmediate(r));
+    timers.get(12000)(); assert.match(message,/Still loading/); complete();
+  }
+  await done;
+  if(mode === 'failure') { assert.match(message,/Reload Walk/); assert.equal(els.go.disabled,true); }
+  else { assert.equal(els.go.disabled,false); assert.equal(els.go.textContent,mode==='blocked'?'ENTER':'START WALKING'); }
+});
+test('network scan follows the camera and returns to wake', async () => {
+  const {j,env,ctx,fire,speech}=rig();
+  env.THREE={Quaternion:class {}};
+  ctx.camera={getWorldQuaternion:q=>q};
+  j.video={videoWidth:320,videoHeight:180};
+  j.labels.show=()=>{};
+  env.document.createElement=()=>({getContext:()=>({drawImage(){}}),toDataURL:()=>'mock'});
+  env.fetch=async url=>({ok:url==='/jarvis/scan',json:async()=>({say:'Scanned',items:[]})});
+  await j.handle('scan');
+  await new Promise(resolve=>setImmediate(resolve));
+  fire(160); assert.equal(speech[0].text,'Scanned'); speech[0].onend(); fire(350);
+  assert.equal(j.micState,'wake');
+});
+test('new scene command cancels Walk even when confirmation is silent', async () => {
+  const {j,log,fire,speech}=rig();
+  await j.handle('walk'); fire(160);
+  await j.handle('take me to the beach'); speech[0].onend();
+  assert.deepEqual(log,['env:beach']);
+});
