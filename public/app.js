@@ -552,6 +552,7 @@ const immersion = {
     }
     if (v > 0 && !env.currentId) env.show(settings.env);
     if (v === 0) env.built[env.currentId]?.setPlaying?.(false);
+    if ((v === 0) !== (this.target === 0)) ctx.jarvis.environmentChanged();
     this.target = v;
   },
   step(dir) {
@@ -579,6 +580,7 @@ function setEnvironment(id) {
     env.show(id);
     immersion.set(1);
   } else if (env.currentId !== id || transition?.phase === 0) {
+    ctx.jarvis.environmentChanged();
     transition = { id, phase: 0 };
   } else if (immersion.target < 1) {
     immersion.set(1);

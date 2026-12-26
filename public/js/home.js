@@ -202,7 +202,7 @@ export function createDock(ctx) {
     const imm = Math.round(ctx.immersion.target * 100);
     const live = ctx.liveViewers && ctx.liveViewers() > 0 ? '🔴 LIVE   ·   ' : '';
     const mic = ctx.jarvis ? ctx.jarvis.micState : 'off';
-    const micText = { wake: '   ·   “Hey Jarvis” on', live: '   ·   Listening…', blocked: '   ·   Tap to enable mic' }[mic] || '';
+    const micText = { wake: '   ·   “Hey Jarvis” on', live: '   ·   Listening…', starting: '   ·   Starting mic…', blocked: '   ·   Tap to enable mic' }[mic] || '';
     const text = `${live}${timeStr()}   ·   ${imm === 0 ? 'Passthrough' : `${env ? env.name : ''}  ${imm}%`}${micText}`;
     if (text === lastStatus) return;
     lastStatus = text;

@@ -52,6 +52,12 @@ const ENV_NAMES = [
   ['aurora', /aurora|polar|snow|northern/], ['passthrough', /passthrough|real world|my room|the room|leave/],
 ];
 const ENV_IDS = ENV_NAMES.map(([id]) => id).filter((id) => id !== 'passthrough');
+function wallpaperRequest(text) {
+  const match = normalizeSpeech(text).match(/^(?:please )?(?:change|set|switch) (?:my |the )?(?:wallpaper|background|environment|scenery) to (?:a |the )?(.+?)(?: please)?$/);
+  if (!match || /\b(?:and|then|also)\b/.test(match[1])) return null;
+  const id = ENV_NAMES.find(([, re]) => re.test(match[1]))?.[0];
+  return id ? { say: 'Right away.', actions: [{ do: 'environment', id }] } : null;
+}
 // "show me / spawn / deep dive …" a model from ARC
 const ARC_ASK = /^(?:spawn|show me|show|pull up|bring up|deep dive(?: into| on)?|load|display|open|give me|let me see|i want to see)\s+(?:the |a |an |me )?(.+)$/;
 
@@ -104,8 +110,10 @@ export function primeVoice() {
     r.continuous = true;
     r.interimResults = true;
     r.maxAlternatives = 3;
-    const box = { rec: r, events: [], started: false };
-    r.onstart = () => { box.started = true; };
+    const box = { rec: r, events: [], capturing: false, audioEvents: 'onaudiostart' in r };
+    if (!box.audioEvents) r.onstart = () => { box.capturing = true; };
+    r.onaudiostart = () => { box.capturing = true; };
+    r.onaudioend = () => { box.capturing = false; };
     // Buffer whatever happens before JARVIS adopts it.
     r.onresult = (e) => box.events.push(['result', e]);
     r.onerror = (e) => box.events.push(['error', e]);
@@ -155,8 +163,9 @@ export class Jarvis {
 
   // For the Dock status line: what the microphone is doing.
   get micState() {
-    if (this.rec) return this.wakeOnly ? 'wake' : 'live';
     if (this.needsTap) return 'blocked';
+    if (this.rec && this.capturing) return this.wakeOnly ? 'wake' : 'live';
+    if (this.rec || (this.wake && this.state === 'idle')) return 'starting';
     return this.wake ? 'waiting' : 'off';
   }
 
@@ -261,6 +270,21 @@ export class Jarvis {
     // A suspended tab can keep a recognizer object even after the microphone stopped.
     this.stopListening();
     this.resumeWake(150);
+  }
+
+  environmentChanged() {
+    // Check capture after the fade. A quiet room isn't a reason to interrupt a live mic.
+    clearTimeout(this.sceneGuard);
+    const rec = this.rec;
+    if (!this.wake || this.off || this.needsTap || this.state !== 'idle') return;
+    if (!rec) { this.resumeWake(100); return; }
+    if (!this.wakeOnly) return;
+    this.sceneGuard = setTimeout(() => {
+      if (this.rec !== rec || !this.wakeOnly || this.state !== 'idle' || this.off || !this.wake
+        || this.needsTap || document.hidden || this.capturing || this.endGuard) return;
+      this.stopListening();
+      this.resumeWake(100);
+    }, 800);
   }
 
   // ---- voice out ----
@@ -394,6 +418,7 @@ export class Jarvis {
     if (!r) r = this.recognizer();
     if (!r) return false;
     this.rec = r;
+    this.capturing = !!adopted?.capturing;
     this.wakeOnly = wakeOnly;
     let failed = false;
     let wakeIndex = null;
@@ -412,14 +437,26 @@ export class Jarvis {
       }
       const ride = commandFinal && coasterRequest(this.heard.toLowerCase().replace(/[.!?]+$/, ''),
         this.ctx.env.currentId === 'coaster' && this.ctx.immersion.target > 0);
-      this.armSilence(ride || (commandFinal && resetRequest(this.heard)) ? 450 : 1300);
+      const quick = commandFinal && (resetRequest(this.heard) || wallpaperRequest(this.heard));
+      this.armSilence(ride || quick ? 450 : 1300);
     };
-    // Give the wake phrase a quieter window, even before transcription arrives.
-    // Bound it so background noise cannot keep the music down indefinitely.
+    const audioEvents = adopted?.audioEvents ?? ('onaudiostart' in r);
+    const captureStarted = () => {
+      if (this.rec !== r) return;
+      this.capturing = true;
+      clearTimeout(this.startGuard);
+      clearTimeout(this.endGuard);
+      this.endGuard = null;
+    };
+    if (!audioEvents) r.onstart = captureStarted;
+    r.onaudiostart = captureStarted;
     r.onspeechstart = () => {
       if (this.rec !== r) return;
+      captureStarted();
+      clearTimeout(this.sceneGuard);
       speechEnded = false;
       commandFinal = false;
+      // Briefly lower the music while the wake phrase is being transcribed.
       if (this.wakeOnly) this.voiceUntil = performance.now() + 3000;
       else this.armSilence(4500);
     };
@@ -431,23 +468,40 @@ export class Jarvis {
     if (!adopted) r.continuous = wakeOnly;
     const startedAt = performance.now();
     let gotResult = false;
-    // A start request can stall without reporting an error. Don't leave the Dock
-    // saying the microphone is live indefinitely if the browser never starts it.
-    if (wakeOnly && !adopted?.started) {
+    // Recognition can start without audio capture. Allow engines that omit
+    // audiostart to confirm capture with sound, speech, or an actual result.
+    r.onsoundstart = () => {
+      if (this.rec !== r) return;
+      captureStarted();
+      clearTimeout(this.sceneGuard);
+    };
+    if (wakeOnly && !this.capturing) {
       this.startGuard = setTimeout(() => {
         if (this.rec !== r || !this.wakeOnly) return;
         this.stopListening();
-        this.resumeWake(500);
-      }, 6000);
+        this.resumeWake(150);
+      }, 4000);
     }
-    r.onstart = r.onaudiostart = () => {
-      if (this.rec === r) clearTimeout(this.startGuard);
+    // A phone can drop audio while switching scenes, without sending end.
+    // Let trailing results arrive before retiring this recognizer.
+    const expectEnd = (delay) => {
+      if (this.rec !== r) return;
+      this.capturing = false;
+      clearTimeout(this.startGuard);
+      clearTimeout(this.endGuard);
+      this.endGuard = setTimeout(() => {
+        if (this.rec !== r) return;
+        r.onend();
+        try { r.abort(); } catch (_) { /* already ended */ }
+      }, delay);
     };
+    r.onaudioend = () => expectEnd(650);
 
     r.onresult = (e) => {
       if (this.rec !== r) return;
-      clearTimeout(this.startGuard);
       if (!e.results.length) return;
+      if (!this.endGuard) captureStarted();
+      clearTimeout(this.sceneGuard);
       const results = Array.from(e.results);
       const words = results.map(result => result[0].transcript.trim());
       const last = results.at(-1);
@@ -512,13 +566,14 @@ export class Jarvis {
         }
       }
       // Some engines report a terminal error without ever sending "end".
-      this.endGuard = setTimeout(() => { if (this.rec === r) r.onend(); }, 300);
+      expectEnd(300);
     };
 
     r.onend = () => {
       if (this.rec !== r) return;
       clearTimeout(this.startGuard);
       clearTimeout(this.endGuard);
+      this.endGuard = null;
       this.rec = null;
       clearTimeout(this.silence);
       if (this.state === 'listening') {
@@ -568,8 +623,10 @@ export class Jarvis {
 
   stopListening() {
     clearTimeout(this.silence);
+    clearTimeout(this.sceneGuard);
     clearTimeout(this.startGuard);
     clearTimeout(this.endGuard);
+    this.endGuard = null;
     const r = this.rec;
     this.rec = null;
     if (r) { try { r.abort(); } catch (_) { /* ended */ } }
@@ -594,6 +651,21 @@ export class Jarvis {
     this.ctx.settings.jarvisWake = on;
     this.ctx.saveSettings();
     if (on) this.arm(); else { clearTimeout(this.wakeTimer); if (this.wakeOnly) this.stopListening(); }
+  }
+
+  // Scenery already has a visual confirmation. Keep the microphone available
+  // instead of switching the phone to speaker mode just to say "Right away".
+  confirmScene(actions, reply) {
+    if (!this.wake || actions?.length !== 1 || actions[0]?.do !== 'environment') return false;
+    const id = actions[0].id;
+    if (id !== 'passthrough' && !ENV_IDS.includes(id)) return false;
+    this.heard = '';
+    this.reply = reply || '';
+    this.shownReply = this.reply.length;
+    this.hideAt = performance.now() + Math.max(1800, this.reply.length * 55);
+    this.setState('idle');
+    this.resumeWake(100);
+    return true;
   }
 
   // ---- understanding ----
@@ -626,7 +698,7 @@ export class Jarvis {
     if (local) {
       if (local.dismiss) { this.close(); return; }
       this.run(local.actions || []);
-      if (local.scan) return;
+      if (local.scan || this.confirmScene(local.actions, local.say)) return;
       this.speak(local.say);
       return;
     }
@@ -640,6 +712,7 @@ export class Jarvis {
       if (this.state !== 'thinking') return; // dismissed meanwhile
       const hasScan = (j.actions || []).some((a) => a && a.do === 'scan');
       this.run(j.actions || []);
+      if (this.confirmScene(j.actions, j.say)) return;
       if (!hasScan) this.speak(j.say || 'Done.');
       else if (j.say) this.reply = j.say;
     } catch (err) {
@@ -692,6 +765,8 @@ export class Jarvis {
     // Catch even long, polite ride requests before the short-command limit and foreground apps.
     const ride = coasterRequest(t, this.ctx.env.currentId === 'coaster' && this.ctx.immersion.target > 0);
     if (ride) return ride;
+    const wallpaper = wallpaperRequest(t);
+    if (wallpaper) return wallpaper;
     if (/^(open|show|turn on|activate|bring up)( the| my)? hud$|^hud on$/.test(t)) return { say: 'HUD online.', actions: [{ do: 'hud', on: true }] };
     if (/^(close|hide|turn off|deactivate)( the| my)? hud$|^hud off$/.test(t)) return { say: 'HUD offline.', actions: [{ do: 'hud', on: false }] };
     if (/^(switch to |use |make it |make the hud )?(the )?(red|blue)( and (blue|red))?( hud)?$|^hud (red|blue)$/.test(t) && /hud|^(switch|use|make)/.test(t)) {
