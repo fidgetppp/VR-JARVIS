@@ -118,6 +118,7 @@ If he doesn't respond on an iPhone:
 - Allow the microphone for the site: Settings › Apps › Safari › Microphone.
 
 Short commands run instantly on the phone, for example:
+- "take me to Walk", "take me to to walk", or "take me for a walk" opens the Walk start screen locally. Tap **Start Walking** or **Enter** once the place loads.
 - "take me to Neon"
 - "take me to the rollercoaster", "let's ride the coaster", or "open SheiKra" opens SheiKra 360°. Say "get me off the ride" to return to Passthrough.
 - "close cinema"

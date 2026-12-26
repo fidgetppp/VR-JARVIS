@@ -716,10 +716,25 @@ async function start(useXR) {
 }
 
 (async () => {
-  try { xrOK = !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); } catch (_) { xrOK = false; }
+  try { xrOK = !!(navigator.xr && await Promise.race([navigator.xr.isSessionSupported('immersive-ar'), new Promise(resolve => setTimeout(() => resolve(false), 3000))])); } catch (_) { xrOK = false; }
   els.mode.innerHTML = xrOK
     ? '<b>Real walking</b> — this phone tracks where it is (ARCore). Keep the camera uncovered and walk around a clear space. Hold the box button to glide further.'
     : '<b>Look + step</b> — this browser can\'t track position (iPhone and desktop can\'t). Step on the spot to walk forward, or hold the box button to glide.';
+  async function prepare(id) {
+    els.go.disabled = true;
+    els.simple.style.display = 'none';
+    els.go.textContent = 'LOADING…';
+    status('Loading the walking space…');
+    const slow = setTimeout(() => status('Still loading. Check your connection or reload Walk.'), 12000);
+    try {
+      await load(id);
+      ready();
+    } catch (err) {
+      status("Couldn't load this place. Reload Walk to try again.");
+    } finally {
+      clearTimeout(slow);
+    }
+  }
   const row = document.getElementById('worldRow');
   for (const [id, name] of WORLDS) {
     const b = document.createElement('button');
@@ -730,16 +745,11 @@ async function start(useXR) {
     b.addEventListener('click', async () => {
       if (els.go.disabled) return;
       for (const o of row.children) o.classList.toggle('on', o === b);
-      try { await load(id); ready(); } catch (e) { status(`Couldn't load it: ${e.message || e}`); els.go.disabled = false; els.go.textContent = 'TRY AGAIN'; }
+      await prepare(id);
     });
     row.appendChild(b);
   }
-  try {
-    await load(worldId);
-    ready();
-  } catch (e) {
-    status(`Couldn't load it: ${e.message || e}`);
-  }
+  await prepare(worldId);
 })();
 function ready() {
   {

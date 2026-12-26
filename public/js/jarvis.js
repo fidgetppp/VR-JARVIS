@@ -22,7 +22,7 @@ const APP_NAMES = {
   desktop: /pc|computer|desktop|screen|laptop/,
   arc: /^(the )?arc$|^arc |model viewer|3d models?|hologram(s)?$/,
   boxing: /boxing|boxer|^box$|fight/,
-  walk: /^walk$|walk(ing)? (world|mode|app)|courtyard|sponza/,
+  walk: /^(?:walk(?:ing)?(?: world| mode| app)?|courtyard|sponza)$/,
   repulsor: /repulsor|game|iron ?man|suit/,
 };
 // Whole destinations only: a question about a ride or a song title isn't a request to board.
@@ -59,6 +59,22 @@ function wallpaperRequest(text) {
   const id = ENV_NAMES.find(([, re]) => re.test(match[1]))?.[0];
   return id ? { say: 'Right away.', actions: [{ do: 'environment', id }] } : null;
 }
+// Match complete destinations only. Walk leaves this page, so questions,
+// song titles and "close Walk" must never be treated as launches.
+function walkRequest(text) {
+  const t = normalizeSpeech(text).replace(/[’']/g, '')
+    .replace(/^(?:(?:please|can you|could you|would you|lets|can we|i want to|id like to|i wanna) )+/, '')
+    .replace(/(?: (?:please|for me|right now|now))+$/, '');
+  return /^(?:(?:(?:take|bring|send|get) (?:me|us) (?:to(?: to)?|for|on|into)|go (?:to|for|on)|switch to|open|launch|start|load|show(?: me)?|enter) )?(?:(?:a|the|my) )?(?:walk(?:ing)?(?: app| mode| world| experience)?|courtyard|sponza)$/.test(t);
+}
+
+const NAMED_APPS = {
+  environments: 'environments', cinema: 'cinema', planets: 'planets', arc: 'arc',
+  showroom: 'showroom', repulsor: 'repulsor', 'repulsor strike': 'repulsor',
+  whiteboard: 'whiteboard', 'white board': 'whiteboard', boxing: 'boxing',
+  music: 'music', widgets: 'widgets', display: 'display', desktop: 'desktop', 'pc screen': 'desktop',
+};
+
 // "show me / spawn / deep dive …" a model from ARC
 const ARC_ASK = /^(?:spawn|show me|show|pull up|bring up|deep dive(?: into| on)?|load|display|open|give me|let me see|i want to see)\s+(?:the |a |an |me )?(.+)$/;
 
@@ -234,6 +250,8 @@ export class Jarvis {
 
   // Dismiss: stop talking and listening for a command, hide everything. The wake word stays armed.
   close() {
+    this.cancelCommand();
+    this.utterance = null;
     clearTimeout(this.silence);
     if (this.rec && !this.wakeOnly) this.stopListening();
     if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -297,7 +315,9 @@ export class Jarvis {
       || vs.find((v) => /^en/i.test(v.lang)) || null;
   }
 
-  speak(text, then) {
+  speak(text, then, maxWait) {
+    this.utterance = null;
+    clearTimeout(this.speakGuard);
     this.reply = text;
     this.shownReply = 0;
     this.setState('speaking');
@@ -315,14 +335,25 @@ export class Jarvis {
     u.rate = 1.03;
     u.pitch = 0.95;
     u.volume = 1;
-    u.onboundary = () => { this.level = 1; };
-    u.onend = () => this.afterSpeak(then);
-    u.onerror = () => this.afterSpeak(then);
-    clearTimeout(this.speakGuard);
-    // A short gap lets iOS switch the audio route from "recording" back to the speaker.
-    setTimeout(() => { if (this.state === 'speaking' && this.reply === text) speechSynthesis.speak(u); }, 160);
-    // Safari sometimes never fires onend: don't get stuck
-    this.speakGuard = setTimeout(() => { if (this.state === 'speaking') this.afterSpeak(then); }, 3000 + text.length * 90);
+    // A canceled utterance may fire its end event after the next reply starts.
+    this.utterance = u;
+    const finish = () => {
+      if (this.utterance !== u) return;
+      this.utterance = null;
+      this.afterSpeak(then);
+    };
+    u.onboundary = () => { if (this.utterance === u) this.level = 1; };
+    u.onend = u.onerror = finish;
+    setTimeout(() => {
+      if (this.utterance !== u) return;
+      try { speechSynthesis.speak(u); } catch (_) { finish(); }
+    }, 160);
+    this.speakGuard = setTimeout(() => {
+      if (this.utterance !== u) return;
+      u.onend = u.onerror = null;
+      speechSynthesis.cancel();
+      finish();
+    }, maxWait ?? (3000 + text.length * 90));
   }
 
   afterSpeak(then) {
@@ -375,6 +406,10 @@ export class Jarvis {
 
   // Start listening for a command right now (dashboard mic button, summon).
   listenNow() {
+    this.cancelCommand();
+    this.utterance = null;
+    clearTimeout(this.speakGuard);
+    this.ctx.sound.duck(false);
     this.ctx.sound.unlock();
     if (!ttsUnlocked) primeVoice();
     this.items = [];
@@ -438,7 +473,7 @@ export class Jarvis {
       }
       const ride = commandFinal && coasterRequest(this.heard.toLowerCase().replace(/[.!?]+$/, ''),
         this.ctx.env.currentId === 'coaster' && this.ctx.immersion.target > 0);
-      const quick = commandFinal && (resetRequest(this.heard) || wallpaperRequest(this.heard));
+      const quick = commandFinal && (walkRequest(this.heard) || resetRequest(this.heard) || wallpaperRequest(this.heard));
       this.armSilence(ride || quick ? 450 : 1300);
     };
     const audioEvents = adopted?.audioEvents ?? ('onaudiostart' in r);
@@ -670,7 +705,50 @@ export class Jarvis {
   }
 
   // ---- understanding ----
-  async handle(text) {
+  cancelCommand() {
+    const current = this.command;
+    if (!current) return;
+    this.command = null;
+    clearTimeout(current.timer);
+    current.controller.abort();
+  }
+
+  // One deadline covers model loading, network requests and reading the body.
+  // Retire old work even if the underlying operation ignores cancellation.
+  async withDeadline(work, ms) {
+    this.cancelCommand();
+    const controller = new AbortController();
+    const command = { controller };
+    this.command = command;
+    const aborted = new Promise(resolve => controller.signal.addEventListener('abort', resolve, { once: true }));
+    command.timer = setTimeout(() => {
+      if (this.command !== command) return;
+      this.cancelCommand();
+      this.speak('That took too long. Please try again.');
+    }, ms);
+    try {
+      await Promise.race([work(controller.signal), aborted]);
+    } catch (err) {
+      if (!controller.signal.aborted) this.speak(err?.say || 'I couldn’t complete that command. Please try again.');
+    } finally {
+      if (this.command === command) {
+        clearTimeout(command.timer);
+        this.command = null;
+      }
+    }
+  }
+
+  handle(text) {
+    return this.withDeadline(signal => this.dispatch(text, signal), 15000);
+  }
+
+  // Navigation unloads the speech engine. Speak first and bound the delay even
+  // on phones that never report the end of an utterance.
+  openWalk() {
+    this.speak('Opening Walk.', () => this.ctx.launch('walk'), 1400);
+  }
+
+  async dispatch(text, signal) {
     // Take priority over every foreground app, including ARC. Leave no reply panel over Home.
     if (resetRequest(text.replace(WAKE_ANY, ''))) {
       this.ctx.resetHome();
@@ -684,20 +762,24 @@ export class Jarvis {
     // ARC: while it's open, its own phrases ("AR mode", "explode it", "open the faceplate") come
     // first, unless the line is clearly a NeoView command (hand tracking, home, music…).
     const clean = text.toLowerCase().replace(WAKE_ANY, '').replace(/[.!?]+$/, '').trim();
-    const arcFirst = (!local || (local.actions || []).every((a) => a.do === 'open' || (a.do === 'environment' && a.id !== 'coaster')))
+    const namedApp = local?.actions?.some(a => a.do === 'open' && (a.app === 'walk' || local.namedApp));
+    const arcFirst = !namedApp && (!local || (local.actions || []).every((a) => a.do === 'open' || (a.do === 'environment' && a.id !== 'coaster')))
       && clean.split(/\s+/).length <= 8 && !/\b(why|how|what|who|when|explain|tell me|and then)\b/.test(clean);
     if (!(local && local.dismiss) && arcFirst && clean) {
       const arc = this.ctx.apps.arc;
       if (arc && arc.isOpen) {
         const said = await arc.command(clean);
+        if (signal.aborted) return;
         if (said) { if (this.state === 'thinking') this.speak(said); return; }
       } else if (!local) {
         const intent = await this.arcIntent(clean);
+        if (signal.aborted) return;
         if (intent) local = intent;
       }
     }
     if (local) {
       if (local.dismiss) { this.close(); return; }
+      if (local.actions?.some(a => a.do === 'open' && a.app === 'walk')) return this.openWalk();
       this.run(local.actions || []);
       if (local.scan || this.confirmScene(local.actions, local.say)) return;
       this.speak(local.say);
@@ -705,19 +787,21 @@ export class Jarvis {
     }
     try {
       const r = await fetch('/jarvis/ask', {
+        signal,
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, state: this.snapshot() }),
       });
       const j = await r.json();
       if (!r.ok) { const e = new Error(j.error || r.status); e.say = j.say; throw e; }
-      if (this.state !== 'thinking') return; // dismissed meanwhile
+      if (signal.aborted || this.state !== 'thinking') return; // dismissed meanwhile
+      if (j.actions?.some(a => a?.do === 'open' && a.app === 'walk')) return this.openWalk();
       const hasScan = (j.actions || []).some((a) => a && a.do === 'scan');
       this.run(j.actions || []);
       if (this.confirmScene(j.actions, j.say)) return;
       if (!hasScan) this.speak(j.say || 'Done.');
       else if (j.say) this.reply = j.say;
     } catch (err) {
-      if (this.state === 'thinking') this.speak(err.say || 'I can\'t reach my systems on the PC right now, sir. Is the NeoView server running?');
+      if (!signal.aborted && this.state === 'thinking') this.speak(err.say || 'I can\'t reach my systems on the PC right now, sir. Is the NeoView server running?');
     }
   }
 
@@ -763,6 +847,13 @@ export class Jarvis {
   // Instant replies for the everyday commands (no round trip to the PC).
   localIntent(t) {
     t = t.replace(WAKE_ANY, '').replace(/[.!?]+$/, '').trim();
+    if (walkRequest(t)) return { say: 'Opening Walk.', actions: [{ do: 'open', app: 'walk' }] };
+    const named = /^(open|launch|close|exit|quit|show|take me to|go to|switch to|load) (?:the |my )?(.+?)(?: app)?(?: please)?$/.exec(normalizeSpeech(t));
+    if (named && Object.hasOwn(NAMED_APPS, named[2])) {
+      const closing = /^(close|exit|quit)$/.test(named[1]);
+      return { namedApp: true, say: closing ? 'Closed.' : 'Opening.',
+        actions: [{ do: closing ? 'close' : 'open', app: NAMED_APPS[named[2]] }] };
+    }
     // Catch even long, polite ride requests before the short-command limit and foreground apps.
     const ride = coasterRequest(t, this.ctx.env.currentId === 'coaster' && this.ctx.immersion.target > 0);
     if (ride) return ride;
@@ -808,7 +899,6 @@ export class Jarvis {
       const q = m[1] || m[2] || m[3];
       return { say: `Searching YouTube for ${q}.`, actions: [{ do: 'youtube', query: q }] };
     }
-    if (/take me (for|on) a walk|^(let'?s )?(go for a )?walk$|walk(ing)? (world|mode)|^open walk$|courtyard/.test(t)) return { say: 'Opening the courtyard. Mind the columns.', actions: [{ do: 'open', app: 'walk' }] };
     if (/\bbox(ing)?\b|^(let'?s |i want to )?fight$|punching game/.test(t) && !/^(close|exit|quit|stop)/.test(t)) return { say: 'Gloves on. Touch gloves to start.', actions: [{ do: 'open', app: 'boxing' }] };
     if (/^(let'?s |i want to )?play( a| the| my)? (game|repulsor( strike)?)$|iron ?man game|^suit up$|^repulsor( strike)?$/.test(t)) return { say: 'Suiting up, sir. Close a fist to fire.', actions: [{ do: 'open', app: 'repulsor' }] };
     if (/^(stop|pause) (the )?music$/.test(t)) return { say: 'Music stopped.', actions: [{ do: 'music_stop' }] };
@@ -880,7 +970,7 @@ export class Jarvis {
           case 'pc_scroll': pcInput({ type: 'scroll', delta: a.dir === 'up' ? 480 : -480 }); break;
           default:
         }
-      } catch (err) { console.warn('[jarvis action]', a, err); }
+      } catch (err) { console.warn('[jarvis action]', a, err); throw err; }
     }
   }
 
@@ -895,7 +985,11 @@ export class Jarvis {
   }
 
   // ---- scanning ----
-  async scan(question) {
+  scan(question) {
+    return this.withDeadline(signal => this.performScan(question, signal), 25000);
+  }
+
+  async performScan(question, signal) {
     const v = this.video;
     this.items = [];
     this.detail = '';
@@ -915,19 +1009,20 @@ export class Jarvis {
     this.labels.clear();
     try {
       const r = await fetch('/jarvis/scan', {
+        signal,
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image, question: question || 'What do you see?' }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error);
-      if (this.state !== 'scanning') return; // dismissed meanwhile
+      if (signal.aborted || this.state !== 'scanning') return; // dismissed meanwhile
       this.items = j.items || [];
       this.labels.show(this.items, shotQuat);
       this.redraw();
       this.setState('thinking'); // let speak() switch from here
       this.speak(j.say || 'Scan complete.');
     } catch (_) {
-      if (this.state !== 'scanning') return;
+      if (signal.aborted || this.state !== 'scanning') return;
       this.setState('thinking');
       this.speak('The scan failed, sir. I couldn\'t reach the analysis system.');
     }
