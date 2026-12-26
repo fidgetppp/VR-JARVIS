@@ -170,6 +170,7 @@ On the PC that runs the server, open **https://localhost:8443/live.html**. When 
 | Showroom | Six futuristic products on holographic pedestals around you |
 | Music | Generative ambient music with a light ring around you that reacts to the sound |
 | Widgets | A clock, a world clock and system stats |
+| Whiteboard | Say "Jarvis, open whiteboard" or select Whiteboard on Home. Pinch over the board, move to draw, and release to stop. Without hands, aim with your head and tap or press Space to start and stop. Pick a color, switch between thin and thick lines, or erase. Undo also restores a cleared board. Drawings stay available until you reload the page. |
 | Display | Lens distance, picture size, field of view, camera, plus Hands / Follow / "Jarvis" switches |
 | PC Screen | Your computer's screen, live, with mouse control |
 | Walk | A courtyard you walk through for real on Android (see below) |

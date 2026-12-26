@@ -9,6 +9,7 @@ import { createShowroom } from './js/apps/showroom.js';
 import { createEnvironmentsApp } from './js/apps/environments-app.js';
 import { createDisplayApp } from './js/apps/display.js';
 import { createWidgets } from './js/apps/widgets.js';
+import { createWhiteboard } from './js/apps/whiteboard.js';
 import { createMusic } from './js/apps/music.js';
 import { createPlanets } from './js/apps/planets.js';
 import { createCinema } from './js/apps/cinema.js';
@@ -521,6 +522,7 @@ const APP_FACTORIES = {
   environments: createEnvironmentsApp,
   display: createDisplayApp,
   widgets: createWidgets,
+  whiteboard: createWhiteboard,
   music: createMusic,
   planets: createPlanets,
   cinema: createCinema,

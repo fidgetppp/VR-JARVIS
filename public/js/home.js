@@ -14,6 +14,7 @@ export const APPS = [
   { id: 'arc', name: 'ARC', tint: '#0e3550', line: '#7fe0ff' },
   { id: 'showroom', name: 'Showroom', tint: '#1fb88a' },
   { id: 'repulsor', name: 'Repulsor', tint: '#a3162a', line: '#ffd27a' },
+  { id: 'whiteboard', name: 'Whiteboard', tint: '#087e84' },
   { id: 'boxing', name: 'Boxing', tint: '#5c0d12', line: '#e9c46a' },
   { id: 'walk', name: 'Walk', tint: '#5a3d16', line: '#f3d77a' },
   { id: 'music', name: 'Music', tint: '#f0386b' },
@@ -79,7 +80,8 @@ export function createHome(ctx) {
   }
 
   const icons = [];
-  const rows = [APPS.slice(0, 6), APPS.slice(6)];
+  const split = Math.ceil(APPS.length / 2);
+  const rows = [APPS.slice(0, split), APPS.slice(split)];
   rows.forEach((row, r) => {
     row.forEach((app, i) => {
       const x = (i - (row.length - 1) / 2) * 0.22;

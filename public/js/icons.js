@@ -19,6 +19,10 @@ const s = (c, d) => c.stroke(path(d));
 const f = (c, d) => c.fill(path(d));
 
 const ICONS = {
+  whiteboard: (c) => {
+    rrect(c, 2.5, 4, 19, 14, 2);
+    s(c, 'M8 21h8M12 18v3M6 13.5c2-6 4-7 4-3s1 5 3 2 2-1 5-3');
+  },
   home: (c) => { s(c, 'M3.5 11.2 12 4l8.5 7.2'); s(c, 'M6 9.6V20h12V9.6'); s(c, 'M10 20v-5h4v5'); },
   environments: (c) => { s(c, 'M2.5 19.5 9 9.5l4.2 6.3 2.6-3.6 5.7 7.3z'); circle(c, 17.2, 6, 2); },
   cinema: (c) => { rrect(c, 3, 5.5, 18, 13, 2.5); f(c, 'M10 9.2v5.6l4.8-2.8z'); },

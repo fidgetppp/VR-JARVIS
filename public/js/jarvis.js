@@ -16,6 +16,7 @@ import { loadArc, customModelId } from './apps/arc.js';
 setTimeout(() => loadArc().catch(() => {}), 6000);
 
 const APP_NAMES = {
+  whiteboard: /^(?:white ?board|drawing board|sketch ?pad)$/,
   environments: /environment|world|scenery/, cinema: /cinema|movie|theat(er|re)/, planets: /planet|solar/,
   showroom: /showroom|product|drone/, music: /music|song/, widgets: /widget|clock/, display: /display|setting/,
   desktop: /pc|computer|desktop|screen|laptop/,
@@ -722,7 +723,7 @@ export class Jarvis {
 
   // The app you're using right now: games first, then whatever else is open.
   foreground() {
-    const order = ['boxing', 'repulsor', 'arc', 'cinema', 'desktop', 'planets', 'showroom', 'music', 'widgets', 'environments', 'display'];
+    const order = ['boxing', 'repulsor', 'whiteboard', 'arc', 'cinema', 'desktop', 'planets', 'showroom', 'music', 'widgets', 'environments', 'display'];
     return order.find((k) => this.ctx.apps[k] && this.ctx.apps[k].isOpen) || null;
   }
 
@@ -767,6 +768,9 @@ export class Jarvis {
     if (ride) return ride;
     const wallpaper = wallpaperRequest(t);
     if (wallpaper) return wallpaper;
+    if (/^(?:open|launch|show(?: me)?|bring up) (?:the |my |a )?(?:white ?board|drawing board|sketch ?pad)$/.test(t)) {
+      return { say: 'Whiteboard ready.', actions: [{ do: 'open', app: 'whiteboard' }] };
+    }
     if (/^(open|show|turn on|activate|bring up)( the| my)? hud$|^hud on$/.test(t)) return { say: 'HUD online.', actions: [{ do: 'hud', on: true }] };
     if (/^(close|hide|turn off|deactivate)( the| my)? hud$|^hud off$/.test(t)) return { say: 'HUD offline.', actions: [{ do: 'hud', on: false }] };
     if (/^(switch to |use |make it |make the hud )?(the )?(red|blue)( and (blue|red))?( hud)?$|^hud (red|blue)$/.test(t) && /hud|^(switch|use|make)/.test(t)) {

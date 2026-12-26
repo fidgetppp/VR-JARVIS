@@ -450,7 +450,7 @@ Answer ONLY with one JSON object, no other text:
 {"say": "<what you speak>", "actions": [ ... ]}
 
 Available actions (use only these, only when the user asks for something they do; otherwise "actions": []):
-{"do":"open","app":"environments|cinema|planets|showroom|music|widgets|display|desktop|arc|repulsor|boxing|walk"}   (desktop = the PC's screen streamed into VR; arc = ARC 3D model viewer; repulsor = Repulsor Strike, the armored-gauntlet shooting game: open it when the user wants to play a game / suit up; boxing = Heavyweight, the boxing game against an AI opponent: open it for boxing / a fight; walk = a 3D courtyard you can walk through for real on Android, leaves VR mode)
+{"do":"open","app":"environments|cinema|planets|showroom|music|widgets|display|desktop|arc|repulsor|boxing|walk|whiteboard"}   (whiteboard = floating drawing board; desktop = the PC's screen streamed into VR; arc = ARC 3D model viewer; repulsor = Repulsor Strike, the armored-gauntlet shooting game: open it when the user wants to play a game / suit up; boxing = Heavyweight, the boxing game against an AI opponent: open it for boxing / a fight; walk = a 3D courtyard you can walk through for real on Android, leaves VR mode)
 {"do":"close","app":"<same ids>"}   {"do":"close_all"}   {"do":"home"}   ("close the game" / "exit" / "quit" = close the foregroundApp from the state)
 {"do":"app","app":"boxing|repulsor","cmd":"<short phrase>"}   Controls the open game, using its own phrases.
    boxing: "start the fight", "pause", "resume", "rematch", "ring mode", "real world mode", "easy", "pro", "champion", "how am I doing".
