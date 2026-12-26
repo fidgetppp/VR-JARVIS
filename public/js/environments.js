@@ -707,7 +707,7 @@ function photoWorld(file, { yaw = 0, extra = null } = {}) {
         mat.map = t;
         mat.color.set(0xffffff);
         mat.needsUpdate = true;
-      }, undefined, () => { loading = false; ctx.toast("Couldn't load this place", 2000); });
+      }, undefined, () => { loading = false; if (root.visible) ctx.toast("Couldn't load this place", 2000); });
     };
     return {
       root,
@@ -788,6 +788,15 @@ export class Environments {
   }
 
   get current() { return ENVIRONMENTS.find((e) => e.id === this.currentId); }
+
+  hide() {
+    const active = this.built[this.currentId];
+    if (!active) return;
+    active.onHide?.();
+    active.root.visible = false;
+    this.currentId = null;
+    this.sky = null;
+  }
 
   show(id) {
     if (!this.built[id]) {

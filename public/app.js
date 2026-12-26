@@ -270,6 +270,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && running) {
     requestWakeLock();
     els.video.play().catch(() => {});
+    ctx.jarvis.resumeFromBackground();
   }
 });
 
@@ -585,11 +586,33 @@ function setEnvironment(id) {
   ctx.toast(name, 1500);
 }
 
-function enterCoaster() {
-  // Some apps restore their previous environment on close. Pick the ride after closing them.
+function closeApps() {
   for (const [id, app] of Object.entries(apps)) {
     if (id !== 'jarvis' && app.isOpen) app.close();
   }
+}
+
+function resetHome() {
+  if (gaze.drag) gaze.endDrag();
+  closeVrSettings();
+  apps.music?.stop(); // music can keep playing after its window closes
+  closeApps();
+  // Games restore their previous world on close, sometimes with a pending fade.
+  transition = null;
+  blackout = 0;
+  bootAt = 0;
+  immersion.set(0);
+  immersion.value = 0;
+  env.hide();
+  ctx.jarvis.resetView();
+  toast.until = 0;
+  recenter();
+  ctx.home.open();
+}
+
+function enterCoaster() {
+  // Some apps restore their previous environment on close. Pick the ride after closing them.
+  closeApps();
   if (ctx.home.isOpen) ctx.home.close();
   bootAt = 0;
   setEnvironment('coaster');
@@ -706,7 +729,7 @@ function initThree() {
     renderer, scene, camera, world, gaze, sound, settings, saveSettings, sizeKey, apps,
     // While JARVIS's HUD is up, messages appear in it (a floating toast would cover his reply).
     toast: (msg, ms) => (ctx.jarvis && ctx.jarvis.isOpen ? ctx.jarvis.notice(msg, ms) : toast.show(msg, ms)),
-    headingDir, headPitch, immersion, setEnvironment, enterCoaster,
+    headingDir, headPitch, immersion, setEnvironment, enterCoaster, resetHome,
     activeCam: () => activeCam,
     switchCamera,
     recenter: () => doRecenter(),

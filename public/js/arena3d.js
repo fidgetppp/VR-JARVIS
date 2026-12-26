@@ -174,8 +174,14 @@ export function worldArena(def) {
         showScene();
         if (world || loading) return;
         ctx.toast(`Loading ${def.name}…`, 2500);
-        loading = load(def.key, ctx.renderer, null).then((w) => { loading = null; apply(w); ctx.toast(`${def.name} · step on the spot to walk`, 2600); })
-          .catch(() => { loading = null; ctx.toast(`Couldn't load ${def.name}`, 2500); });
+        loading = load(def.key, ctx.renderer, null).then((w) => {
+          loading = null;
+          apply(w);
+          if (root.visible) ctx.toast(`${def.name} · step on the spot to walk`, 2600);
+        }).catch(() => {
+          loading = null;
+          if (root.visible) ctx.toast(`Couldn't load ${def.name}`, 2500);
+        });
       },
       onHide() {
         const s = ctx.env.scene;

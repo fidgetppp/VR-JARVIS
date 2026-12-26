@@ -1552,7 +1552,7 @@ export function createBoxing(ctx) {
         foe.countN = n;
         say(String(n), 0.9);
         callout(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][n - 1], { rate: 1.05, pitch: 0.7 });
-        if (n === 10) { setTimeout(() => finish(true, 'KO'), 600); state = 'koWait'; }
+        if (n === 10) { setTimeout(() => { if (open && state === 'koWait') finish(true, 'KO'); }, 600); state = 'koWait'; }
       }
       if (state === 'fdown' && foe.countN >= foe.getsUp && foe.act === 'down') {
         act('up', 0);
@@ -1569,7 +1569,7 @@ export function createBoxing(ctx) {
       if (stateT > 0.8 && n !== foe.countN && n <= 10) {
         foe.countN = n;
         callout(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][n - 1], { rate: 1.05, pitch: 0.7 });
-        if (n === 10 || youDowns >= 3) { state = 'koWait'; setTimeout(() => finish(false, 'KO'), 700); }
+        if (n === 10 || youDowns >= 3) { state = 'koWait'; setTimeout(() => { if (open && state === 'koWait') finish(false, 'KO'); }, 700); }
       }
       say(String(Math.max(1, foe.countN)), 1, youDowns >= 3 ? '' : 'Raise both fists to get up!');
       if (youDowns < 3 && stateT > 1.2) {

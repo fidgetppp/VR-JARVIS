@@ -56,8 +56,19 @@ const ENV_IDS = ENV_NAMES.map(([id]) => id).filter((id) => id !== 'passthrough')
 const ARC_ASK = /^(?:spawn|show me|show|pull up|bring up|deep dive(?: into| on)?|load|display|open|give me|let me see|i want to see)\s+(?:the |a |an |me )?(.+)$/;
 
 // Speech engines mishear the name a lot: accept the usual variants.
-const WAKE_SRC = '\\b(?:(?:hey|hi|ok|okay|yo|a)[\\s,]+)?(?:jarvis|jarviss|jarvi|jervis|jarvas|jarves|jarvus|javis|jarbis|garvis|charvis|travis)\\b[,.!?\\s]*';
+const WAKE_SRC = String.raw`\b(?:(?:hey|hi|ok|okay|yo|a)[\s,.!?:-]*)?(?:jar[\s-]*v(?:is[s]?|ice|i|as|es|us)|jervis|javis|jarbis|garvis|charvis|travis)\b[,.!?:;\s-]*`;
 const WAKE_ANY = new RegExp(WAKE_SRC, 'i');
+function normalizeSpeech(text) {
+  return text.toLowerCase().replace(/[,.!?\s]+/g, ' ').trim();
+}
+
+function resetRequest(text) {
+  const t = normalizeSpeech(text)
+    .replace(/^(?:(?:please|can you|could you|would you) )+/, '')
+    .replace(/(?: (?:please|now))+$/, '');
+  return /^(?:(?:take|bring|send|get|put) me |go |switch )?back to (?:normal(?: mode)?|(?:the |my )?home screen)$/.test(t)
+    || /^(?:return (?:me )?to normal|reset (?:everything|to normal)|take me home)$/.test(t);
+}
 // Text after the LAST wake word in a transcript, or null if there is none.
 function afterWake(text) {
   const re = new RegExp(WAKE_SRC, 'gi');
@@ -92,7 +103,9 @@ export function primeVoice() {
     r.lang = 'en-US';
     r.continuous = true;
     r.interimResults = true;
-    const box = { rec: r, events: [] };
+    r.maxAlternatives = 3;
+    const box = { rec: r, events: [], started: false };
+    r.onstart = () => { box.started = true; };
     // Buffer whatever happens before JARVIS adopts it.
     r.onresult = (e) => box.events.push(['result', e]);
     r.onerror = (e) => box.events.push(['error', e]);
@@ -202,6 +215,13 @@ export class Jarvis {
     this.close();
   }
 
+  resetView() {
+    this.dash.hide();
+    this.notices = [];
+    this.hideAt = 0;
+    this.close();
+  }
+
   // Dismiss: stop talking and listening for a command, hide everything. The wake word stays armed.
   close() {
     clearTimeout(this.silence);
@@ -231,7 +251,16 @@ export class Jarvis {
   // Entering VR: start listening for the wake word.
   wakeUp() {
     this.off = false;
+    this.needsTap = false;
+    this.fails = 0;
     if (this.wake) this.listen({ wakeOnly: true });
+  }
+
+  resumeFromBackground() {
+    if (!this.wake || this.off || this.needsTap || this.state !== 'idle') return;
+    // A suspended tab can keep a recognizer object even after the microphone stopped.
+    this.stopListening();
+    this.resumeWake(150);
   }
 
   // ---- voice out ----
@@ -290,7 +319,7 @@ export class Jarvis {
     const r = new Rec();
     r.lang = 'en-US';
     r.interimResults = true;
-    r.maxAlternatives = 1;
+    r.maxAlternatives = 3;
     return r;
   }
 
@@ -307,8 +336,9 @@ export class Jarvis {
   resumeWake(ms) {
     clearTimeout(this.wakeTimer);
     if (!this.wake || this.off) return;
+    this.retryAt = performance.now() + ms;
     this.wakeTimer = setTimeout(() => {
-      if (this.wake && !this.rec && this.state === 'idle' && !this.needsTap) this.listen({ wakeOnly: true });
+      if (this.wake && !this.off && !document.hidden && !this.rec && this.state === 'idle' && !this.needsTap) this.listen({ wakeOnly: true });
     }, ms);
   }
 
@@ -365,11 +395,12 @@ export class Jarvis {
     if (!r) return false;
     this.rec = r;
     this.wakeOnly = wakeOnly;
-    this.wakeCut = 0;
+    let failed = false;
+    let wakeIndex = null;
     let speechEnded = false;
     let commandFinal = false;
     const settleCommand = () => {
-      if (!this.heard) { this.armSilence(4500); return; }
+      if (!this.heard) { this.armSilence(6500); return; }
       if (commandFinal && (!r.continuous || speechEnded)) {
         this.finishHearing(this.heard);
         return;
@@ -381,7 +412,7 @@ export class Jarvis {
       }
       const ride = commandFinal && coasterRequest(this.heard.toLowerCase().replace(/[.!?]+$/, ''),
         this.ctx.env.currentId === 'coaster' && this.ctx.immersion.target > 0);
-      this.armSilence(ride ? 450 : 1300);
+      this.armSilence(ride || (commandFinal && resetRequest(this.heard)) ? 450 : 1300);
     };
     // Give the wake phrase a quieter window, even before transcription arrives.
     // Bound it so background noise cannot keep the music down indefinitely.
@@ -400,35 +431,59 @@ export class Jarvis {
     if (!adopted) r.continuous = wakeOnly;
     const startedAt = performance.now();
     let gotResult = false;
+    // A start request can stall without reporting an error. Don't leave the Dock
+    // saying the microphone is live indefinitely if the browser never starts it.
+    if (wakeOnly && !adopted?.started) {
+      this.startGuard = setTimeout(() => {
+        if (this.rec !== r || !this.wakeOnly) return;
+        this.stopListening();
+        this.resumeWake(500);
+      }, 6000);
+    }
+    r.onstart = r.onaudiostart = () => {
+      if (this.rec === r) clearTimeout(this.startGuard);
+    };
 
     r.onresult = (e) => {
       if (this.rec !== r) return;
-      // Rebuild the whole transcript each time (Safari repeats earlier results).
-      let full = '';
-      let lastFinal = false;
-      for (let i = 0; i < e.results.length; i++) {
-        full += `${e.results[i][0].transcript} `;
-        lastFinal = e.results[i].isFinal;
+      clearTimeout(this.startGuard);
+      if (!e.results.length) return;
+      const results = Array.from(e.results);
+      const words = results.map(result => result[0].transcript.trim());
+      const last = results.at(-1);
+      // Only the explicit, complete phrase can reset Home without saying the name first.
+      if (this.wakeOnly && last.isFinal && normalizeSpeech(words.at(-1)) === 'take me back to normal') {
+        this.stopListening();
+        this.ctx.resetHome();
+        return;
       }
-      full = full.replace(/\s+/g, ' ').trim();
+      // Keep using a matching alternative if a later event repeats the wake segment.
+      if (wakeOnly) {
+        for (let i = words.length - 1; i >= 0; i--) {
+          if (!WAKE_ANY.test(words[i])) {
+            const alt = Array.from(results[i]).slice(1).find(a => /\bjar[\s-]*vis\b/i.test(a.transcript));
+            if (alt) words[i] = alt.transcript.trim();
+          }
+          if (WAKE_ANY.test(words[i])) { wakeIndex = i; break; }
+        }
+      }
+      const full = words.join(' ').replace(/\s+/g, ' ').trim();
       gotResult = true;
       this.fails = 0;
       this.level = 1;
+      const rest = afterWake(full);
       if (this.wakeOnly) {
-        const rest = afterWake(full);
         if (rest === null) {
-          // nothing for us: keep the transcript from growing forever
-          if (full.length > 240) { this.stopListening(); this.resumeWake(150); }
+          if (last.isFinal && full.length > 240) { this.stopListening(); this.resumeWake(150); }
           return;
         }
         this.woke();
-        this.wakeCut = full.length - rest.length;
-        this.heard = rest;
-      } else {
-        const after = afterWake(full);
-        this.heard = after !== null ? after : full.slice(this.wakeCut || 0).trim();
       }
-      commandFinal = lastFinal;
+      // Some phones replace the entire interim "Jarvis" with just the command.
+      // Never trim that new transcript by the length of the old one.
+      this.heard = rest ?? (wakeIndex !== null && wakeIndex < words.length
+        ? words.slice(wakeIndex).join(' ').trim() : full);
+      commandFinal = last.isFinal;
       this.redraw();
       settleCommand();
     };
@@ -436,10 +491,11 @@ export class Jarvis {
     r.onerror = (e) => {
       if (this.rec !== r) return;
       const err = e.error;
+      failed = err !== 'no-speech';
       if (err === 'not-allowed' || err === 'service-not-allowed') {
         // iOS: microphone denied, the page needs a tap first, or Siri & Dictation is off.
         this.needsTap = true;
-        if (performance.now() - (this.lastMicToast || 0) > 15000) {
+        if (!this.lastMicToast || performance.now() - this.lastMicToast > 15000) {
           this.lastMicToast = performance.now();
           this.ctx.toast(err === 'service-not-allowed'
             ? '🎙 Turn on Dictation: Settings › General › Keyboard › Enable Dictation'
@@ -454,25 +510,30 @@ export class Jarvis {
           this.redraw();
           this.hideAt = performance.now() + 7000;
         }
-      } else if (err !== 'no-speech' && err !== 'aborted') {
-        this.fails++;
       }
+      // Some engines report a terminal error without ever sending "end".
+      this.endGuard = setTimeout(() => { if (this.rec === r) r.onend(); }, 300);
     };
 
     r.onend = () => {
       if (this.rec !== r) return;
+      clearTimeout(this.startGuard);
+      clearTimeout(this.endGuard);
       this.rec = null;
       clearTimeout(this.silence);
       if (this.state === 'listening') {
-        if (this.heard) { this.state = 'listening'; this.finishHearing(this.heard); return; }
+        if (this.heard) { this.finishHearing(this.heard); return; }
+        // A phone may finalize "Jarvis" and end the session during the pause.
+        // Keep the next utterance in command mode, once, without another wake word.
+        if (wakeOnly && !failed && !this.needsTap && !this.off && !document.hidden
+          && this.listen({ wakeOnly: false })) return;
         this.setState('idle');
         this.hideAt = performance.now() + 2500;
       }
       // iOS ends recognition every so often: keep the wake word alive, backing off on failures.
-      if (!gotResult && performance.now() - startedAt < 1500) this.fails++;
-      const delay = this.fails ? Math.min(8000, 400 * 2 ** this.fails) : 250;
-      this.retryAt = performance.now() + delay;
-      this.resumeWake(delay);
+      if (failed || (!gotResult && performance.now() - startedAt < 1500)) this.fails++;
+      else this.fails = 0;
+      if (!this.needsTap) this.resumeWake(this.fails ? Math.min(4000, 200 * 2 ** this.fails) : 150);
     };
 
     if (adopted) {
@@ -483,7 +544,15 @@ export class Jarvis {
         else if (type === 'end') { r.onend(); return true; }
       }
     } else {
-      try { r.start(); } catch (_) { this.rec = null; return false; }
+      try { r.start(); } catch (_) {
+        clearTimeout(this.startGuard);
+        this.rec = null;
+        if (wakeOnly) {
+          this.fails++;
+          this.resumeWake(Math.min(4000, 200 * 2 ** this.fails));
+        }
+        return false;
+      }
     }
     if (!wakeOnly) {
       this.setState('listening');
@@ -499,6 +568,8 @@ export class Jarvis {
 
   stopListening() {
     clearTimeout(this.silence);
+    clearTimeout(this.startGuard);
+    clearTimeout(this.endGuard);
     const r = this.rec;
     this.rec = null;
     if (r) { try { r.abort(); } catch (_) { /* ended */ } }
@@ -527,6 +598,11 @@ export class Jarvis {
 
   // ---- understanding ----
   async handle(text) {
+    // Take priority over every foreground app, including ARC. Leave no reply panel over Home.
+    if (resetRequest(text.replace(WAKE_ANY, ''))) {
+      this.ctx.resetHome();
+      return;
+    }
     this.heard = text;
     this.reply = '';
     this.setState('thinking');
@@ -837,7 +913,7 @@ export class Jarvis {
     // keep the wake word alive even if a restart was missed
     if (t - this.lastCheck > 2) {
       this.lastCheck = t;
-      if (this.wake && !this.off && !this.rec && !this.needsTap && this.state === 'idle' && performance.now() > this.retryAt
+      if (this.wake && !this.off && !document.hidden && !this.rec && !this.needsTap && this.state === 'idle' && performance.now() > this.retryAt
         && !('speechSynthesis' in window && speechSynthesis.speaking)) this.listen({ wakeOnly: true });
       // a notice ran out: show what's next
       if (this.lastNotice && !this.activeNotice()) { this.lastNotice = null; this.redraw(); }

@@ -91,7 +91,8 @@ Accept the certificate warning: Show Details → visit this website → Visit We
 ## JARVIS
 
 JARVIS listens through the phone's microphone and answers out loud from the phone's speaker.
-- **Say "Hey Jarvis", then your command.** This is on by default. The phone asks for the microphone when you tap Start VR, so allow it before putting the phone in the headset. The Dock status line shows “Hey Jarvis” on while it's listening.
+- **Say "Hey Jarvis" or just "Jarvis".** Give the command in the same sentence or pause for the listening cue. Allow microphone access when you tap Start VR. The Dock shows “Hey Jarvis” on while it's listening.
+- **Say "Take me back to normal"** to close games and apps, remove the suit and HUD, stop music and rides, and return to Home over the live camera view. With wake listening on, that exact phrase also works without saying "Jarvis" first. Your saved settings stay the same.
   - Wherever you are, a slim notification bar slides in at the top of your view. It shows what he heard and what he's doing, then his answer underneath. It slides away on its own. Pinch or tap the bar to open the HUD.
 - **HUD:** say *"open the HUD"* (or "HUD on") and a helmet-visor frame appears around your view, so everything else stays usable through it. Say *"close the HUD"* (or "HUD off") to remove it. It stays open until you close it. The frame shows:
   - a compass along the top that turns with your head
