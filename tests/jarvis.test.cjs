@@ -33,6 +33,12 @@ function rig() {
   const walk = vm.runInContext('({' + walkFactory + '}).walk()', c);
   timers.clear();
   const ctx = {
+    launchHud: {
+      visible: false,
+      start(id) { this.visible = true; this.id = id; },
+      cancel() { this.visible = false; },
+      finish() { this.visible = false; },
+    },
     sound: { blip() {}, duck() {}, unlock() {} }, apps: {}, settings: {}, saveSettings() {},
     appIds: [...app.matchAll(/^  (\w+): create\w+,/gm)].map(m => m[1]).concat('walk'),
     launch(id) { if (id === 'walk') walk.open(); else log.push('open:' + id); },
@@ -54,6 +60,17 @@ function rig() {
   }
   return { j, log, speech, fire, ctx, env, timers };
 }
+function finishIntro({ ctx, fire, speech, log }, id) {
+  assert.equal(ctx.launchHud.visible, true);
+  assert.equal(ctx.launchHud.id, id);
+  assert.deepEqual(log, []);
+  fire(160);
+  assert.equal(speech[0].text, "We're getting started.");
+  fire(1250);
+  assert.deepEqual(log, [], 'still waiting for speech');
+  speech[0].onend();
+  assert.equal(ctx.launchHud.visible, false);
+}
 const phrases = ['take me to walk', 'take me to to walk', 'take me to a walk', 'take me for walk',
   'take me on a walk', 'open Walk', 'go for a walk', 'walk mode', 'walk', 'open walking mode',
   'Hey Jarvis, take me to Walk!', 'Jarvis take me to the Walk app please', 'take me to the courtyard',
@@ -64,8 +81,11 @@ for (const phrase of phrases) test('Walk: ' + phrase, async () => {
   await j.handle(phrase);
   assert.deepEqual(log, []);
   fire(160);
-  assert.equal(speech[0].text, 'Opening Walk.');
+  assert.equal(ctx.launchHud.id, 'walk');
+  assert.equal(speech[0].text, "We're getting started.");
   speech[0].onend(); speech[0].onend();
+  assert.deepEqual(log, [], 'still waiting for animation');
+  fire(1250);
   assert.deepEqual(log, ['navigate:walk.html']);
 });
 for (const phrase of ['play Walk on YouTube', 'how do I walk?', 'close Walk', 'tell me about the courtyard',
@@ -79,6 +99,14 @@ const apps = { cinema:'cinema', planets:'planets', environments:'environments', 
   'PC screen':'desktop', display:'display', ARC:'arc', widgets:'widgets', showroom:'showroom',
   whiteboard:'whiteboard', 'white board':'whiteboard', boxing:'boxing', repulsor:'repulsor' };
 for (const [name, id] of Object.entries(apps)) {
+  test('voice launch: ' + name, async () => {
+    const r = rig();
+    await r.j.handle('open ' + name);
+    finishIntro(r, id);
+    assert.deepEqual(r.log, ['open:' + id]);
+    r.fire(150);
+    assert.equal(r.j.micState, 'wake');
+  });
   for (const verb of ['open', 'close']) test(verb + ' ' + name, async () => {
     const { j, ctx, log } = rig();
     ctx.apps[id] = { isOpen:true, close: () => log.push('close:' + id) };
@@ -95,21 +123,47 @@ const commands = { 'take me back to normal':'reset', 'take me home':'reset', 'go
   'take me to my room':'immersion:0', 'change my wallpaper to the beach':'env:beach' };
 for (const [name,id] of Object.entries(worlds)) commands['take me to ' + name] = 'env:' + id;
 for (const [phrase, expected] of Object.entries(commands)) test(phrase, async () => {
-  const { j, log } = rig();
+  const r = rig();
+  const { j, log } = r;
   await j.handle(phrase);
+  if (expected === 'ride') finishIntro(r, 'coaster');
+  if (expected === 'open:repulsor') finishIntro(r, 'repulsor');
   assert.deepEqual(log, [expected]);
 });
 test('no speech callback still navigates', async () => {
   const { j, fire, log } = rig();
-  await j.handle('walk'); fire(1400); assert.deepEqual(log, ['navigate:walk.html']);
+  await j.handle('walk'); fire(160); fire(1250);
+  assert.deepEqual(log, []);
+  fire(4500); assert.deepEqual(log, ['navigate:walk.html']);
+});
+test('slow voice can finish after 2.5 seconds without being cut off', async () => {
+  const { j, fire, timers, speech, log } = rig();
+  await j.handle('open cinema');
+  fire(160); fire(1250);
+  assert.ok([...timers.values()].every(t => t.ms > 2500));
+  assert.deepEqual(log, []);
+  speech[0].onend();
+  assert.deepEqual(log, ['open:cinema']);
+  assert.ok(![...timers.values()].some(t => t.ms === 4500));
+});
+test('speech error still waits for the animation and only launches once', async () => {
+  const { j, fire, speech, log } = rig();
+  await j.handle('open cinema');
+  fire(160); speech[0].onerror();
+  assert.deepEqual(log, []);
+  fire(1250); speech[0].onend();
+  assert.deepEqual(log, ['open:cinema']);
 });
 test('unavailable speech still navigates', async () => {
-  const { j, env, log } = rig(); delete env.window.speechSynthesis;
-  await j.handle('walk'); assert.deepEqual(log, ['navigate:walk.html']);
+  const { j, env, log, fire } = rig(); delete env.window.speechSynthesis;
+  await j.handle('walk'); assert.deepEqual(log, []);
+  fire(1250); assert.deepEqual(log, ['navigate:walk.html']);
 });
 test('dismiss cancels pending navigation', async () => {
   const { j, fire, log, speech } = rig(); await j.handle('walk'); fire(160);
   j.close(); speech[0].onend(); assert.deepEqual(log, []);
+  assert.equal(j.ctx.launchHud.visible, false);
+  assert.equal(j.launchIntro, null);
 });
 test('next reply replaces pending Walk', async () => {
   const { j, fire, log, speech } = rig(); await j.handle('walk'); fire(160);
@@ -118,7 +172,7 @@ test('next reply replaces pending Walk', async () => {
 test('paused wake phrase and repeated word reach Walk', () => {
   const { j, fire, log, speech } = rig(); j.wakeUp();
   j.rec.emit('Hey Jarvis'); j.rec.onend(); j.rec.emit('take me to to walk');
-  fire(160); speech[0].onend(); assert.deepEqual(log, ['navigate:walk.html']);
+  fire(160); speech[0].onend(); fire(1250); assert.deepEqual(log, ['navigate:walk.html']);
 });
 test('lost audio recovers without end', () => {
   const { j, fire } = rig(); j.wakeUp(); const prev = j.rec;
@@ -194,11 +248,16 @@ for (const action of ['arc','timer','task','pc_open','pc_key','pc_type','pc_scro
         goal:'Research', url:'https://example.org/', query:'cats', on:true, mood:'pulse', key:'up', text:'hello'}]}) };
     };
     await j.handle('tell me something');
+    const target = { arc:'arc', music:'music', pc_open:'desktop', youtube:'desktop' }[action];
+    if (target) {
+      assert.deepEqual(seen, []);
+      finishIntro({ctx,fire,speech,log}, target);
+    }
     if (action === 'arc') { assert.equal(ctx.arcRequest.model,'heart'); assert.deepEqual(log,['open:arc']); }
     else assert.deepEqual(seen,[{timer:45,task:'Research',pc_open:'https://example.org/',pc_key:'key',pc_type:'type',
       pc_scroll:'scroll',youtube:'https://www.youtube.com/results?search_query=cats',music:'pulse',music_stop:'stop',
       hud:'shown',close_all:'closed'}[action]]);
-    fire(160); assert.equal(speech[0].text,'Done');
+    if (!target) { fire(160); assert.equal(speech[0].text,'Done'); }
   });
 }
 for (const mode of ['normal','blocked','slow','failure']) test('Walk start screen: ' + mode, async () => {

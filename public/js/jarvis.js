@@ -250,6 +250,7 @@ export class Jarvis {
 
   // Dismiss: stop talking and listening for a command, hide everything. The wake word stays armed.
   close() {
+    this.cancelLaunch();
     this.cancelCommand();
     this.utterance = null;
     clearTimeout(this.silence);
@@ -361,6 +362,11 @@ export class Jarvis {
     this.ctx.sound.duck(false);
     if (this.state !== 'speaking') return;
     this.shownReply = this.reply.length;
+    if (this.launchIntro) {
+      this.launchIntro.spoken = true;
+      this.finishLaunch();
+      return;
+    }
     // the notification stays long enough to read, then slides away
     this.hideAt = performance.now() + (this.items.length || this.detail ? 12000 : 7000);
     this.setState('idle');
@@ -406,6 +412,7 @@ export class Jarvis {
 
   // Start listening for a command right now (dashboard mic button, summon).
   listenNow() {
+    this.cancelLaunch();
     this.cancelCommand();
     this.utterance = null;
     clearTimeout(this.speakGuard);
@@ -739,6 +746,7 @@ export class Jarvis {
   }
 
   handle(text) {
+    this.cancelLaunch();
     if (this.utterance) {
       this.utterance = null;
       clearTimeout(this.speakGuard);
@@ -748,10 +756,63 @@ export class Jarvis {
     return this.withDeadline(signal => this.dispatch(text, signal), 15000);
   }
 
-  // Navigation unloads the speech engine. Speak first and bound the delay even
-  // on phones that never report the end of an utterance.
-  openWalk() {
-    this.speak('Opening Walk.', () => this.ctx.launch('walk'), 1400);
+  cancelLaunch() {
+    clearTimeout(this.launchIntro?.timer);
+    this.launchIntro = null;
+    this.ctx.launchHud.cancel();
+  }
+
+  // Only new, voice-launched experiences get the intro. Keep the entire action
+  // list together: some commands open an app and immediately configure it.
+  startLaunch(actions) {
+    const ctx = this.ctx;
+    let id;
+    for (const a of actions || []) {
+      if (!a) continue;
+      const target = a.do === 'open' ? a.app
+        : a.do === 'arc' || a.do === 'music' ? a.do
+        : a.do === 'youtube' || (a.do === 'pc_open' && /^https?:\/\//.test(a.url)) ? 'desktop'
+        : null;
+      if (a.do === 'environment' && a.id === 'coaster' &&
+          (ctx.env.currentId !== 'coaster' || !ctx.immersion.target)) id = 'coaster';
+      if (target && target !== 'jarvis' && ctx.appIds.includes(target) && !ctx.apps[target]?.isOpen) id = target;
+      if (id) break;
+    }
+    if (!id) return false;
+    const intro = { actions, spoken: false, ready: false };
+    this.launchIntro = intro;
+    ctx.launchHud.start(id);
+    intro.timer = setTimeout(() => {
+      if (this.launchIntro !== intro) return;
+      intro.ready = true;
+      this.finishLaunch();
+    }, 1250);
+    // Allow for voice startup on a busy device. Normal launches proceed on speech end.
+    this.speak("We're getting started.", null, 4500);
+    return true;
+  }
+
+  finishLaunch() {
+    const intro = this.launchIntro;
+    if (!intro?.ready || !intro.spoken) return;
+    this.launchIntro = null;
+    const ctx = this.ctx;
+    try {
+      this.hide();
+      this.heard = this.reply = '';
+      this.shownReply = 0;
+      ctx.home.close();
+      this.run(intro.actions);
+    } catch (_) {
+      this.speak('I couldn’t open that experience. Please try again.');
+      return;
+    } finally {
+      ctx.launchHud.finish();
+    }
+    if (this.state === 'speaking') {
+      this.setState('idle');
+      this.resumeWake(150);
+    }
   }
 
   async dispatch(text, signal) {
@@ -785,7 +846,7 @@ export class Jarvis {
     }
     if (local) {
       if (local.dismiss) { this.close(); return; }
-      if (local.actions?.some(a => a.do === 'open' && a.app === 'walk')) return this.openWalk();
+      if (this.startLaunch(local.actions)) return;
       this.run(local.actions || []);
       if (local.scan || this.confirmScene(local.actions, local.say)) return;
       this.speak(local.say);
@@ -800,7 +861,7 @@ export class Jarvis {
       const j = await r.json();
       if (!r.ok) { const e = new Error(j.error || r.status); e.say = j.say; throw e; }
       if (signal.aborted || this.state !== 'thinking') return; // dismissed meanwhile
-      if (j.actions?.some(a => a?.do === 'open' && a.app === 'walk')) return this.openWalk();
+      if (this.startLaunch(j.actions)) return;
       const hasScan = (j.actions || []).some((a) => a && a.do === 'scan');
       this.run(j.actions || []);
       if (this.confirmScene(j.actions, j.say)) return;
@@ -985,7 +1046,7 @@ export class Jarvis {
     const id = setTimeout(() => {
       this.timers = this.timers.filter((x) => x !== id);
       this.ctx.toast(`⏰ ${label}`, 5000);
-      this.speak(`Sir, your ${label.toLowerCase()} is done.`);
+      if (!this.launchIntro) this.speak(`Sir, your ${label.toLowerCase()} is done.`);
     }, sec * 1000);
     this.timers.push(id);
   }

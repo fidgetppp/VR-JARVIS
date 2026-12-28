@@ -19,6 +19,7 @@ import { createRepulsor } from './js/apps/repulsor.js';
 import { createBoxing } from './js/apps/boxing.js';
 import { Cast } from './js/cast.js';
 import { Jarvis, primeVoice } from './js/jarvis.js';
+import { LaunchHud } from './js/launch-hud.js';
 
 // ---------------------------------------------------------------------------
 // DOM + settings
@@ -446,6 +447,7 @@ const endPress = () => {
   clearTimeout(press.timer);
   if (!press.moved) {
     const now = performance.now();
+    if (ctx.launchHud.visible) { press = null; return; }
     if (!gaze.select()) {
       if (now - lastTap < 400) { doRecenter(); lastTap = 0; } else lastTap = now;
     }
@@ -464,6 +466,10 @@ function doRecenter() {
 window.addEventListener('keydown', (e) => {
   if (!running) return;
   const k = e.key;
+  if (ctx.launchHud.visible) {
+    if (k === 'Escape') ctx.jarvis.close();
+    return;
+  }
   if (k === 'Enter' || k === ' ') { sound.unlock(); gaze.select(); e.preventDefault(); }
   else if (k === 'h' || k === 'H') ctx.home.toggle();
   else if (k === 'r' || k === 'R') doRecenter();
@@ -731,6 +737,7 @@ function initThree() {
 
   ctx = {
     renderer, scene, camera, world, gaze, sound, settings, saveSettings, sizeKey, apps,
+    launchHud: new LaunchHud(),
     // While JARVIS's HUD is up, messages appear in it (a floating toast would cover his reply).
     toast: (msg, ms) => (ctx.jarvis && ctx.jarvis.isOpen ? ctx.jarvis.notice(msg, ms) : toast.show(msg, ms)),
     headingDir, headPitch, immersion, setEnvironment, enterCoaster, resetHome,
@@ -884,8 +891,11 @@ function loop(now) {
   overlayMat.opacity = Math.max(blackout, dim);
 
   // Hands, then apps and UI.
-  hands.update(dt, { tanHalfV, aspect: vAspect }, immersion.value);
-  gaze.update(dt);
+  ctx.launchHud.update(now, eyeAspect);
+  if (!ctx.launchHud.visible) {
+    hands.update(dt, { tanHalfV, aspect: vAspect }, immersion.value);
+    gaze.update(dt);
+  }
   ctx.home.update(t, dt);
   ctx.dock.update(t, dt);
   for (const a of Object.values(apps)) a.update(t, dt);
@@ -928,6 +938,11 @@ function portalRadius(v) {
 function drawEye(x, w, h, cam) {
   renderer.setViewport(x, 0, w, h);
   renderer.setScissor(x, 0, w, h);
+  const hud = ctx.launchHud;
+  if (hud.visible && hud.black.opacity === 1) {
+    renderer.render(hud.scene, bgCam);
+    return;
+  }
   if (immersion.value > 0.001) {
     // the 3D worlds are lit like real places: filmic tone mapping for them only
     const live = env.built[env.currentId];
@@ -942,4 +957,5 @@ function drawEye(x, w, h, cam) {
   if (overlayMat.opacity > 0.001) renderer.render(overlayScene, bgCam);
   renderer.clearDepth();
   renderer.render(scene, cam);
+  if (hud.visible) renderer.render(hud.scene, bgCam);
 }
